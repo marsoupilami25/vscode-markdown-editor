@@ -1,6 +1,7 @@
 /**
- * Shows what changed when the editor is one of the two sides of a diff. The marks are drawn over
- * the editor, as line-numbers.ts does: its content, which Vditor reads back, is left as it is.
+ * Shows what changed when the editor is one of the two sides of a diff. Out of a diff, bars on the
+ * left show what changed since the last commit. The marks are drawn over the editor, as
+ * line-numbers.ts does: its content, which Vditor reads back, is left as it is.
  */
 
 import { showDiagrams } from './diagrams'
@@ -11,6 +12,7 @@ import { followView, View } from './diff-view'
 import { drawnWords, FoundWords, findWords, readWords, Word } from './diff-words'
 import { follow, track, Tracked } from './find-again'
 import { foldedTitleIn, foldedTitleOf, foldSection, listenToFolds, listSections } from './html-sections'
+import { t } from './lang'
 import { isLoading } from './load-text'
 import { BlockMatch, isApart, isDrawn, matchBlocks, matchRawBlocks } from './match-blocks'
 import {
@@ -29,6 +31,10 @@ interface LineRange {
   end: number
   /** When only a part of the words differs */
   words?: Word[]
+}
+/** Same, for the bars: deleted lines are an empty range. See change-bars.ts of the extension */
+interface FileChange extends LineRange {
+  kind: 'added' | 'modified' | 'deleted'
 }
 interface Place {
   top: number
@@ -86,10 +92,16 @@ const tableButtons = '#fix-table-ir-wrapper'
 const placeHeight = 4
 /** Space left above the change where one goes */
 const marginAbove = 24
+/** How long a change is kept in its place, once shown: the diagrams, the spaces... may still move it */
+const settleTime = 3000
 /** Longer than the time between a key and the changes that the extension finds */
 const typedDelay = 3000
 
 let diff: { side: string; ranges: LineRange[] } | undefined
+/** Only shown out of a diff */
+let bars: FileChange[] | undefined
+/** The change to go to, once the text is loaded. `until` is known once it was shown. */
+let target: { line: number; until?: number } | undefined
 /** Blocks typed in since the last changes were received. `words` is what they had before. */
 let typed: (Tracked & { words?: Word[] })[] = []
 let refreshNow = () => {}
@@ -126,13 +138,17 @@ function findBlocks(root: HTMLElement, markdown: string): BlockMatch[] {
   return [...matches, ...matchRawBlocks(markdown, root, matches)].sort((a, b) => a.line - b.line)
 }
 
-function renderedMarks(root: HTMLElement, blocks: BlockMatch[], markdown: string, ranges: LineRange[]): Mark[] {
+/** The lines that touch a block are a part of it: rest of a list item, line under the header of a table. */
+function extendBlocks(blocks: BlockMatch[], markdown: string) {
   const lines = markdown.split('\n')
-  // The lines that touch a block are a part of it: rest of a list item, line under the header of a table
   blocks.forEach((block, i) => {
     const limit = blocks[i + 1]?.line ?? lines.length
     while (block.end < limit && lines[block.end].trim()) block.end++
   })
+}
+
+function renderedMarks(root: HTMLElement, blocks: BlockMatch[], markdown: string, ranges: LineRange[]): Mark[] {
+  const lines = markdown.split('\n')
   /** Whether `line` is under the title of a section, in the same html block: it may be folded */
   const isInSection = (block: BlockMatch, line: number) =>
     line < block.end && /<\/summary\s*>/i.test(lines.slice(block.line, line).join('\n'))
@@ -201,6 +217,28 @@ function sourceMarks(source: HTMLTextAreaElement, ranges: LineRange[]): Mark[] {
   })
 }
 
+/** The changes as the blocks show them: a line added to a block of code, or deleted from it, modifies the block. */
+function changesOfBlocks(blocks: BlockMatch[], changes: FileChange[]): FileChange[] {
+  return changes.map((change) => {
+    const { start, end, kind } = change
+    if (kind === 'deleted') {
+      const isInside = blocks.some((block) => block.line < start && start < block.end)
+      return isInside ? { start: start - 1, end: start, kind: 'modified' } : change
+    }
+    const isPart = blocks.some((block) =>
+      block.line < end && block.end > start && (block.line < start || block.end > end))
+    return isPart ? { start, end, kind: 'modified' } : change
+  })
+}
+
+/** `changes` is undefined when they are not known: the file is not in git, or was never committed. */
+export function setChangeBars(changes?: FileChange[]) {
+  bars = changes
+  if (diff) return
+  typed = []
+  refreshNow()
+}
+
 /** `ranges` is undefined when the editor is not in a diff any more. */
 export function setDiff(side: string, ranges?: LineRange[]) {
   diff = ranges && { side, ranges }
@@ -225,6 +263,15 @@ export const shareDiagrams = () => shareShown()
 /** To call once a long text is loaded. */
 export const refreshDiffMarks = () => refreshNow()
 
+/** Goes to the change that has `line` once this side of the diff is ready, unless the user goes elsewhere. */
+export function showChange(line: number) {
+  target = { line }
+  drawNow()
+}
+for (const name of ['wheel', 'pointerdown', 'keydown']) {
+  document.addEventListener(name, () => { target = undefined }, { capture: true, passive: true })
+}
+
 /** Shows the next change, or the previous one. After the last one, goes back to the first one. */
 export const goToChange = (step: 1 | -1) => goTo(step)
 
@@ -242,13 +289,15 @@ export function setDiffSpaces(...args: Parameters<typeof setSpaces>) {
   drawNow()
 }
 
-/** To call each time Vditor is created. */
-export function initDiffMarks(getMarkdown: () => string) {
+/** To call each time Vditor is created. `openChange` opens the diff of the file on the change that has a line. */
+export function initDiffMarks(getMarkdown: () => string, openChange: (line?: number) => void) {
   stop()
   const { ir, wysiwyg, sv } = window.vditor.vditor
   const views: HTMLElement[] = [ir.element, wysiwyg.element, sv.element]
   const layer = new ScrollLayer('vmd-diff-marks', 'vmd-diff-clip')
   let marks: Mark[] = []
+  /** The kind of each change, for the bars */
+  let kinds: FileChange['kind'][] = []
   let shown: HTMLElement
   let frame = 0
   let timer: number
@@ -273,7 +322,7 @@ export function initDiffMarks(getMarkdown: () => string) {
   const draw = () => {
     frame = 0
     const view = views.find((element) => element.getClientRects().length)
-    if (!view || !diff) {
+    if (!view || !(diff || bars)) {
       layer.hide()
       return
     }
@@ -283,7 +332,7 @@ export function initDiffMarks(getMarkdown: () => string) {
     }
     const { left } = view.getBoundingClientRect()
     const { from, to, origin } = layer.begin(view, view.clientWidth)
-    layer.content.dataset.side = diff.side
+    layer.content.dataset.side = diff ? diff.side : 'file'
     layer.content.style.setProperty('--vmd-background', getComputedStyle(view).backgroundColor)
     const elements: HTMLElement[] = []
     const spaces = view === sv.element ? [] : spacePlaces()
@@ -301,6 +350,23 @@ export function initDiffMarks(getMarkdown: () => string) {
     }
     const folds = new Set<HTMLElement>()
     const isNear = (at: Place) => at.bottom - origin >= from && at.top - origin <= to
+    if (!diff) {
+      const places: { at: Place; kind: FileChange['kind']; line?: number }[] = [...changePlaces()]
+        .map(([change, at]) => ({ at, kind: kinds[change], line: bars[change]?.start }))
+      // Where one types, until the changes are known
+      for (const mark of marks) {
+        const at = mark.change === undefined && mark.place()
+        if (at) places.push({ at, kind: 'modified', line: known?.blocks.find(({ element }) => element === mark.block.element)?.line })
+      }
+      for (const { at, kind, line } of places) {
+        if (!isNear(at)) continue
+        const bar = add(`bar vmd-diff-${kind}`, at)
+        bar.title = t('openChange')
+        if (line !== undefined) bar.dataset.line = String(line)
+      }
+      layer.content.replaceChildren(...elements)
+      return
+    }
     for (const mark of marks) {
       const at = mark.place()
       if (!at || !isNear(at)) continue
@@ -322,6 +388,7 @@ export function initDiffMarks(getMarkdown: () => string) {
     const at = current && changePlaces().get(current.change)
     if (at) add('current', at)
     layer.content.replaceChildren(...elements)
+    if (target) goToTarget()
   }
   /** Where each change is on the screen, but those that are not shown at all */
   const changePlaces = () => {
@@ -340,13 +407,36 @@ export function initDiffMarks(getMarkdown: () => string) {
     }
     return places
   }
+  const originOf = () => shown.getBoundingClientRect().top - shown.scrollTop
+  const topOf = ({ top }: Place, origin: number) => scrollTopFor(shown, top - origin) - marginAbove
+  const goToTarget = () => {
+    if (isLoading() || !diff.ranges.length) return
+    if (target.until && performance.now() > target.until) {
+      target = undefined
+      return
+    }
+    // The text may have changed a little since the click
+    const { line } = target
+    const change = Math.max(0, diff.ranges.findLastIndex(({ start }) => start <= line))
+    const at = changePlaces().get(change)
+    if (!at) return
+    target.until ||= performance.now() + settleTime
+    const before = shown.scrollTop
+    const top = topOf(at, originOf())
+    if (current?.change === change && Math.abs(before - top) <= 2) return
+    shown.scrollTop = top
+    // It is already there, or at the end of the text
+    if (current?.change === change && shown.scrollTop === before) return
+    current = { change, top: shown.scrollTop }
+    drawLater()
+  }
   goTo = (step) => {
     if (!diff || !shown?.isConnected) return
-    const origin = shown.getBoundingClientRect().top - shown.scrollTop
+    const origin = originOf()
     const targets = [...changePlaces()]
       // The changes of a folded section are at the same place: only one stop
       .filter(([, { fold }], i, all) => !fold || all.findIndex(([, other]) => other.fold === fold) === i)
-      .map(([change, { top }]) => ({ change, top: scrollTopFor(shown, top - origin) - marginAbove }))
+      .map(([change, place]) => ({ change, top: topOf(place, origin) }))
       .sort((a, b) => a.change - b.change)
     if (!targets.length) return
     const from = shown.scrollTop
@@ -534,18 +624,24 @@ export function initDiffMarks(getMarkdown: () => string) {
     ({ type: 'block', block, words: block.words, place: () => ownPlace(block.element) })
   const refresh = () => {
     isAwaited = false
-    if (!diff || !shown) marks = []
+    const changes = diff ? diff.ranges : bars
+    if (!changes || !shown) marks = []
     else if (shown === sv.element) {
-      marks = sourceMarks(sv.element, diff.ranges)
-      sendLayout(undefined, [])
+      marks = sourceMarks(sv.element, changes)
+      kinds = (bars || []).map(({ kind }) => kind)
+      if (diff) sendLayout(undefined, [])
     } else {
       const { markdown, blocks } = readContent()
       const lineCount = markdown.split(/\r\n|\r|\n/).length
-      const ranges = isLoading() ? diff.ranges.filter(({ start }) => start < lineCount) : diff.ranges
+      const known = isLoading() ? changes.filter(({ start }) => start < lineCount) : changes
+      // First: it gives to the blocks all their lines
+      extendBlocks(blocks, markdown)
+      const ranges = diff ? known : changesOfBlocks(blocks, known as FileChange[])
+      if (!diff) kinds = (ranges as FileChange[]).map(({ kind }) => kind)
       marks = renderedMarks(shown, blocks, markdown, ranges)
       typed = typed.filter(({ element }) => shown.contains(element))
       marks.push(...typed.filter(({ element }) => !isMarked(element)).map(blockMark))
-      sendLayout(shown, blocks, isLoading() ? undefined : lineCount)
+      if (diff) sendLayout(shown, blocks, isLoading() ? undefined : lineCount)
       observeBlocks()
     }
   }
@@ -564,7 +660,7 @@ export function initDiffMarks(getMarkdown: () => string) {
   /** The block where the caret is */
   const findTyped = (): HTMLElement | undefined => {
     const node = getSelection().focusNode
-    if (!diff || shown === sv.element || !shown?.contains(node) || node === shown) return
+    if (!(diff || bars) || shown === sv.element || !shown?.contains(node) || node === shown) return
     const parent = node instanceof Element ? node : node.parentElement
     let element: Element = parent.closest('tr, li') || parent.closest('p, h1, h2, h3, h4, h5, h6')
     if (!shown.contains(element)) {
@@ -672,6 +768,13 @@ export function initDiffMarks(getMarkdown: () => string) {
     if (layer.scrolled(target) || hasLeft()) drawLater()
   }
   document.addEventListener('scroll', onScroll, true)
+  // The caret stays where it is
+  layer.content.addEventListener('mousedown', (event) => event.preventDefault())
+  layer.content.addEventListener('click', ({ target }) => {
+    const bar = (target as Element).closest<HTMLElement>('.vmd-diff-bar')
+    if (bar) openChange(bar.dataset.line === undefined ? undefined : Number(bar.dataset.line))
+  })
+  layer.content.addEventListener('wheel', ({ deltaY }) => shown.scrollBy(0, deltaY), { passive: true })
   const stopListening = listenToMoves(drawLater)
   // An image that is loaded or a section that is opened moves what is below
   document.addEventListener('load', drawLater, true)
