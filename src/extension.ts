@@ -1,10 +1,13 @@
 import * as vscode from 'vscode'
 import * as NodePath from 'path'
 import { ChangeBars } from './change-bars'
-import { DiffEditor, isReadOnly } from './diff-pairs'
+import { DiffEditor, isReadOnly, showLine, usedSide } from './diff-pairs'
+import { PreviewScripts } from './preview-scripts'
 import { registerRelay } from './relay'
 import { ScrollSync, topLines } from './scroll-sync'
+import { addComment, allowComments, registerCommentCommand } from './sidemark'
 import { maxStickyHeadings } from './sticky-scroll'
+import { writeChanges } from './write-changes'
 const KeyVditorOptions = 'vditor.options'
 
 function debug(...args: any[]) {
@@ -110,6 +113,15 @@ export function activate(context: vscode.ExtensionContext) {
     )
   )
 
+  // For Sidemark, which runs it to show a comment: see "sidemark" in package.json
+  context.subscriptions.push(
+    vscode.commands.registerCommand('markdown-editor.revealLine', (uri: vscode.Uri, line: number) =>
+      showLine(uri, line - 1)
+    )
+  )
+
+  registerCommentCommand(context.subscriptions, usedSide)
+
   // Register CustomTextEditorProvider (for "Open With" and default editor)
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider(
@@ -168,6 +180,7 @@ class EditorPanel {
   private _disposables: vscode.Disposable[] = []
   private readonly _scrollSync: ScrollSync
   private readonly _changeBars: ChangeBars
+  private readonly _previewScripts: PreviewScripts
   /**
    * Content last applied into `_document` from the webview; baseline for
    * isWebviewEcho. Seeded with the document text at construction and refreshed in
@@ -334,6 +347,8 @@ class EditorPanel {
     this._init()
     this._scrollSync = new ScrollSync(this._panel, this._uri, this._disposables)
     this._changeBars = new ChangeBars(this._document, this._panel.webview, this._disposables)
+    this._previewScripts = new PreviewScripts(this._document, this._panel, () => {}, this._disposables)
+    allowComments(this._document, this._panel, this._disposables)
 
     // Seed echo detection with the content the webview is about to receive.
     this._lastSyncedToDoc = this._document.getText()
@@ -391,13 +406,7 @@ class EditorPanel {
             // while applyEdit is still running, and its handler compares the
             // document against this baseline to recognize our own echo.
             this._lastSyncedToDoc = message.content
-            const edit = new vscode.WorkspaceEdit()
-            edit.replace(
-              this._document.uri,
-              new vscode.Range(0, 0, this._document.lineCount, 0),
-              message.content
-            )
-            await vscode.workspace.applyEdit(edit)
+            await writeChanges(this._document, message.content)
             this._lastSyncedContent = this._document.getText()
           } else if (this._uri) {
             await vscode.workspace.fs.writeFile(this._uri, message.content)
@@ -413,6 +422,7 @@ class EditorPanel {
               theme: themeKind(),
             })
             this._changeBars.start()
+            this._previewScripts.start()
             break
           }
           case 'open-changes':
@@ -490,6 +500,9 @@ class EditorPanel {
             await openMarkdownLink(this._uri, message.href)
             break
           }
+          case 'add-comment':
+            await addComment(this._document, message)
+            break
         }
       },
       null,
@@ -649,6 +662,8 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     const scrollSync = new ScrollSync(webviewPanel, uri, disposables)
     const diff = new DiffEditor(document, webviewPanel, scrollSync, disposables)
     const changeBars = new ChangeBars(document, webviewPanel.webview, disposables)
+    const previewScripts = new PreviewScripts(document, webviewPanel, (isShown) => diff.setGutter(isShown), disposables)
+    allowComments(document, webviewPanel, disposables)
     const readOnly = isReadOnly(uri)
     let isEditing = false
     // Echo-detection baseline for isWebviewEcho; refreshed in syncToEditor below.
@@ -732,13 +747,7 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       const syncToEditor = async () => {
         // Record before awaiting applyEdit - see the EditorPanel twin.
         lastSyncedToDoc = message.content
-        const edit = new vscode.WorkspaceEdit()
-        edit.replace(
-          document.uri,
-          new vscode.Range(0, 0, document.lineCount, 0),
-          message.content
-        )
-        await vscode.workspace.applyEdit(edit)
+        await writeChanges(document, message.content)
         lastSyncedContent = document.getText()
       }
 
@@ -753,6 +762,7 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           })
           diff.start()
           changeBars.start()
+          previewScripts.start()
           break
         case 'open-changes':
           await changeBars.openDiff(message.line)
@@ -769,6 +779,9 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           break
         case 'mode':
           diff.setMode(message.mode)
+          break
+        case 'used':
+          diff.setUsed()
           break
         case 'fold':
         case 'open-block':
@@ -844,6 +857,9 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           await openMarkdownLink(uri, message.href)
           break
         }
+        case 'add-comment':
+          await addComment(document, message)
+          break
       }
     }, null, disposables)
 

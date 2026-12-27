@@ -10,6 +10,7 @@ import { emptyLinesOf } from './empty-changes'
 import { Change, diffLines, linesOf, rangesOf, Side, translateLine } from './line-diff'
 import { placeOf } from './relay'
 import { ScrollSync, topLines } from './scroll-sync'
+import { tellSidemark } from './sidemark'
 import { diffWords } from './word-diff'
 
 /** After an edit, for the side that changed to be measured again */
@@ -23,6 +24,7 @@ const textTime = 1500
 const openDiffTime = 30000
 
 let channelCount = 0
+let useCount = 0
 /** The change to show in a diff that is about to open. `known` are the editors that were there before. */
 let wanted: { original: string; modified: string; line: number; known: DiffEditor[]; until: number } | undefined
 const editors: DiffEditor[] = []
@@ -37,9 +39,37 @@ export function isReadOnly({ scheme }: vscode.Uri): boolean {
 }
 
 let pairTimer: NodeJS.Timeout | undefined
-const updatePairs = () => {
+function updatePairs() {
   DiffEditor.pair([...editors])
+  followShownDiff()
   DiffEditor.onPair()
+}
+
+/** The newer versions of the diffs that are on the screen */
+let shownDiffs: DiffEditor[] = []
+let activeDiff: DiffEditor | undefined
+
+function followShownDiff() {
+  const previous = shownDiffs
+  shownDiffs = editors.filter((editor) => editor.isShownDiff)
+  // VS Code may tell that none is active: the one that just appeared, or the last one that was
+  activeDiff = shownDiffs.find((editor) => editor.isFocused) ||
+    [...shownDiffs].reverse().find((editor) => !previous.includes(editor)) ||
+    shownDiffs.find((editor) => editor === activeDiff) || shownDiffs[shownDiffs.length - 1]
+  tellSidemark(activeDiff?.uri)
+}
+
+/** The side of the active diff, or of the one of `active`, that the user used last. Undefined if it is not a diff. */
+export function usedSide(active?: vscode.WebviewPanel): vscode.WebviewPanel | undefined {
+  return (active ? editors.find((editor) => editor.isIn(active)) : activeDiff)?.usedSide
+}
+
+/** Shows a line of the file, counted from 0, at the top of its editor. */
+export function showLine(uri: vscode.Uri, line: number) {
+  // The last one first: the file may be open in a tab and in a diff
+  const open = editors.filter((editor) => editor.uri.toString() === uri.toString()).reverse()
+  const shown = open.find((editor) => editor.isShownAlone) || open.find((editor) => editor.isActive) || open[0]
+  shown?.showLine(line)
 }
 
 export class DiffEditor {
@@ -69,6 +99,12 @@ export class DiffEditor {
   private _channel = ''
   /** The webview gets the messages */
   private _isStarted = false
+  /** Something is shown between the line numbers and the text, such as the comments of Sidemark */
+  private _hasGutter = false
+  /** The webview keeps the same room as the other side */
+  private _sentGutter = false
+  /** Grows each time the user goes to a side of a diff */
+  private _usedAt = 0
   /** A line of the change to show, until the webview is ready */
   private _wantedLine: number | undefined
   /** It opens on a change, and not where the file was */
@@ -123,6 +159,54 @@ export class DiffEditor {
   /** In a diff, VS Code may tell that neither of the two sides is active. */
   get isActive(): boolean {
     return this._panel.active || (!!this._other && this._panel.visible)
+  }
+
+  get uri(): vscode.Uri {
+    return this._document.uri
+  }
+
+  /** Active in a tab of its own. */
+  get isShownAlone(): boolean {
+    return this._panel.active && !this._other
+  }
+
+  /** Whether it is the newer version of a diff that is on the screen. */
+  get isShownDiff(): boolean {
+    return !!this._other && this._side === 'modified' && this._panel.visible
+  }
+
+  /** Whether VS Code tells that one of the two sides is active. */
+  get isFocused(): boolean {
+    return this._panel.active || !!this._other?._panel.active
+  }
+
+  isIn(panel: vscode.WebviewPanel): boolean {
+    return this._panel === panel
+  }
+
+  /** The user goes to this side. */
+  setUsed() {
+    this._usedAt = ++useCount
+  }
+
+  /** The file, until the user goes to one of them */
+  get usedSide(): vscode.WebviewPanel | undefined {
+    if (!this._other) return undefined
+    const [first, second] = isFile(this._document.uri) ? [this, this._other] : [this._other, this]
+    return (second._usedAt > first._usedAt ? second : first)._panel
+  }
+
+  /** The lines are as long in both sides: the same text then has the same height. */
+  setGutter(hasGutter: boolean) {
+    this._hasGutter = hasGutter
+    this._other?._sendGutter()
+  }
+
+  private _sendGutter() {
+    const isShown = !!this._other?._hasGutter
+    if (isShown === this._sentGutter) return
+    this._sentGutter = isShown
+    this._panel.webview.postMessage({ command: 'other-gutter', isShown })
   }
 
   get isInDiff(): boolean {
@@ -212,6 +296,8 @@ export class DiffEditor {
   /** The webview is ready: it did not get what was sent before. */
   start() {
     this._isStarted = true
+    this._sentGutter = false
+    this._sendGutter()
     if (!this._other) return
     this._followMode()
     this._layout = undefined
@@ -295,13 +381,20 @@ export class DiffEditor {
     if (!this.isAligned) this._scrollOther(line)
   }
 
-  private _scrollOther(line: number, below?: number) {
+  /** Moves to `line`, with the other side of the diff. */
+  showLine(line: number) {
+    this._panel.webview.postMessage({ command: 'show-line', line })
+    // When the sides are aligned, the webview moves the other one itself, to the same height
+    if (!this.isAligned) this._scrollOther(line, undefined, {})
+  }
+
+  private _scrollOther(line: number, below?: number, place: { above?: number } | undefined = this.place) {
     if (!this._other || !Number.isFinite(line)) return
     this._other._panel.webview.postMessage({
       command: 'show-line',
       line: translateLine(line, this._changes, this._side),
       below,
-      ...this.place,
+      ...place,
     })
   }
 
@@ -346,6 +439,8 @@ export class DiffEditor {
     other._side = 'modified'
     this._followMode()
     other._followMode()
+    this._sendGutter()
+    other._sendGutter()
     this._compare()
     // Not the editor where the user clicked: for a moment, it is on the screen with the older version
     if (wanted && Date.now() <= wanted.until && !wanted.known.includes(other) && other._isDiffOf(wanted)) {
@@ -426,6 +521,7 @@ export class DiffEditor {
     this._words = []
     this._emptyLines = []
     this.sendChanges()
+    this._sendGutter()
   }
 
   private _dispose() {

@@ -39,7 +39,9 @@ import { editInlineHtml } from './inline-html'
 import { handleColorKeys } from './color-keys'
 import { initSearch } from './search'
 import { initLineNumbers } from './line-numbers'
+import { runPreviewScripts, setPreviewData } from './preview-page'
 import { initStickyHeadings } from './sticky-headings'
+import { keepCommentKeys, selectedPlace, tellSelection } from './selected-place'
 import { markSent, sendOnLeave } from './send-on-leave'
 import { placeSourceCaret, setScrollTop, syncScroll, topLine } from './split-scroll'
 import { followTextView, sendLine } from './text-view-sync'
@@ -399,7 +401,7 @@ function initVditor(msg) {
     if (msg.isInDiff && !msg.readOnly) prepareFirstChange()
     // A text view of the file is on the screen: start on the same line
     const isFollowing = msg.line !== undefined
-    if (isFollowing) followTextView(msg.line, getFileMarkdown)
+    if (isFollowing) followTextView(msg.line, getShownMarkdown)
     else restoreScrollPosition(msg.scrollTop)
     placeSourceCaret(isFollowing ? getScrollEl().scrollTop : msg.scrollTop)
     // Reveal the editor (see main.css) only once Vditor's own DOM/CSS has fully
@@ -529,9 +531,22 @@ window.addEventListener('message', (e) => {
       setChangeBars(msg.changes, msg.shown)
       break
     }
+    case 'preview-scripts': {
+      runPreviewScripts(msg)
+      break
+    }
+    case 'preview-data': {
+      setPreviewData(msg.html, msg.text, msg.current)
+      break
+    }
     // The user clicked on a bar in the editor of the file
     case 'show-change': {
       showChange(msg.line)
+      break
+    }
+    // What is next to the text in the other side of a diff takes the same room here
+    case 'other-gutter': {
+      document.body.classList.toggle('vmd-other-gutter', msg.isShown)
       break
     }
     case 'set-mode': {
@@ -579,6 +594,16 @@ window.addEventListener('message', (e) => {
       sendLine(getShownMarkdown, msg.above, msg.isForced)
       break
     }
+    // To add a comment on it
+    case 'get-selection': {
+      sendTyped()
+      const content = getFileMarkdown()
+      const found = isCommentable() ? selectedPlace(content) : 'older'
+      vscode.postMessage({
+        command: 'add-comment', content, ...(typeof found === 'string' ? { problem: found } : { place: found }),
+      })
+      break
+    }
     case 'focus': {
       vditor.focus()
       break
@@ -610,7 +635,14 @@ window.addEventListener('message', (e) => {
 fixLinkClick()
 fixCut()
 handleUndoKeys()
-sendOnLeave(() => {
+/** The comments are those of the file, not of its older versions */
+const isCommentable = () => !document.body.classList.contains('vmd-read-only')
+// For the side of a diff where the text is selected
+window.addEventListener('focus', () => vscode.postMessage({ command: 'used' }))
+tellSelection(isCommentable)
+keepCommentKeys()
+/** Without waiting for Vditor to tell it */
+function sendTyped() {
   // A key that changed nothing
   if (waiting || !window.vditor || isAsLoaded()) return
   const content = vditor.getValue()
@@ -618,6 +650,7 @@ sendOnLeave(() => {
   forgetLoaded()
   lastSentContent = content
   vscode.postMessage({ command: 'edit', content, isLeaving: true })
-})
+}
+sendOnLeave(sendTyped)
 
 vscode.postMessage({ command: 'ready' })

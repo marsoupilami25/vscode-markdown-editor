@@ -155,6 +155,7 @@ const isInside = (folder, fsPath) => {
  * @param {object} [options.git] exports of the Git extension, see `createGit`. Not installed by default
  * @param {object} [options.tabGroups] see `createTabGroups`. Missing by default, as before VS Code 1.67
  * @param {object} [options.workspaceState] what the extension stored for the opened folder
+ * @param {object} [options.extensions] other extensions, by their ids: their `contributes`, and their `files` by path
  * @param {number} [options.themeKind] kind of the color theme of VS Code, dark by default
  */
 function startExtension({
@@ -168,6 +169,7 @@ function startExtension({
   git,
   tabGroups,
   workspaceState = {},
+  extensions = {},
 } = {}) {
   const extensionUri = file('/extension')
   const commands = {}
@@ -181,12 +183,18 @@ function startExtension({
   const onDidChangeActiveColorTheme = createEvent()
   const onDidCloseTextDocument = createEvent()
   const onDidChangeConfiguration = createEvent()
-  /** Commands of VS Code that were called, with their arguments */
+  /** Commands run by the extension, with their arguments */
   const executed = []
   /** Messages shown to the user */
   const infos = []
-  /** Texts written in the documents */
+  /** What the extension tells the `when` clauses of package.json */
+  const contexts = {}
+  const warnings = []
+  const onDidChangeExtensions = createEvent()
+  /** Texts of the documents after each edit */
   const edits = []
+  /** What each edit put in the document */
+  const applied = []
   const createPanel = (options) => {
     const onDidChangeViewState = createEvent()
     const onDidDispose = createEvent()
@@ -202,6 +210,7 @@ function startExtension({
       reveal() {},
       isDisposed: false,
       dispose() {
+        if (panel.isDisposed) return
         panel.isDisposed = true
         onDidDispose.fire()
       },
@@ -219,14 +228,43 @@ function startExtension({
     }
     return panel
   }
-  const openDocument = (uri, text = '') => ({
-    uri,
-    fileName: uri.fsPath,
-    languageId: 'markdown',
-    lineCount: 1,
-    isDirty: false,
-    getText: () => text,
-  })
+  const documents = []
+  const openDocument = (uri, text = '') => {
+    const document = {
+      uri,
+      fileName: uri.fsPath,
+      languageId: 'markdown',
+      lineCount: 1,
+      isDirty: false,
+      getText: () => text,
+      save: async () => true,
+    }
+    documents.push(document)
+    return document
+  }
+  /** As VS Code does: all the ranges are those of the text before the changes. */
+  const applyEdit = async ({ uri, changes }) => {
+    if (host.refusedEdits > 0) {
+      host.refusedEdits--
+      return false
+    }
+    const document = documents.findLast((document) => document.uri.toString() === uri.toString())
+    const before = document.getText()
+    const eol = before.includes('\r\n') ? '\r\n' : '\n'
+    const lines = before.split(eol)
+    const offsetOf = ({ line, character }) => {
+      if (!(character <= lines[line]?.length)) throw new Error(`No place ${line}:${character}`)
+      return lines.slice(0, line).join(eol).length + (line ? eol.length : 0) + character
+    }
+    let text = before
+    for (const { range, text: added } of [...changes].reverse()) {
+      text = text.slice(0, offsetOf(range.start)) + added.replace(/\n/g, eol) + text.slice(offsetOf(range.end))
+    }
+    document.getText = () => text
+    applied.push(changes.map(({ text }) => text))
+    edits.push(text)
+    return true
+  }
   const folders = workspaceFolders.map((folder) => ({ uri: file(folder) }))
 
   const vscode = {
@@ -241,8 +279,10 @@ function startExtension({
       }
     },
     WorkspaceEdit: class {
+      changes = []
       replace(uri, range, text) {
-        this.text = text
+        this.uri = uri
+        this.changes.push({ range, text })
       }
     },
     TextEditorRevealType: { InCenter: 1, AtTop: 3 },
@@ -254,9 +294,16 @@ function startExtension({
         return event()
       },
       /** Set `host.onCommand` to do what a command of VS Code does, and give its result */
-      executeCommand: async (...args) => {
-        executed.push(args)
-        return host.onCommand?.(...args)
+      executeCommand: async (name, ...args) => {
+        if (name === 'setContext') {
+          contexts[args[0]] = args[1]
+          return
+        }
+        executed.push([name, ...args])
+        if (commands[name]) return commands[name](...args)
+        // The extensions that have them are not installed
+        if (/^(mrsf|markdown)\./.test(name)) throw new Error(`command '${name}' not found`)
+        return host.onCommand?.(name, ...args)
       },
     },
     window: {
@@ -278,11 +325,17 @@ function startExtension({
       /** Set `host.onShowText` to open the text view */
       showTextDocument: async (...args) => host.onShowText?.(...args),
       ...(tabGroups && { tabGroups }),
+      showWarningMessage: (message) => warnings.push(message),
     },
     extensions: {
-      getExtension: (id) => (id === 'vscode.git' && git ? { activate: async () => git } : undefined),
+      onDidChange: onDidChangeExtensions,
+      getExtension: (id) => {
+        if (id === 'vscode.git' && git) return { activate: async () => git }
+        if (extensions[id]) return { extensionUri: file(`/${id}`), packageJSON: { contributes: extensions[id].contributes } }
+      },
     },
     workspace: {
+      textDocuments: documents,
       onDidChangeConfiguration,
       workspaceFolders: folders.length ? folders : undefined,
       getWorkspaceFolder: (uri) =>
@@ -299,10 +352,16 @@ function startExtension({
       }),
       openTextDocument: async (uri) => openDocument(uri),
       onDidCloseTextDocument,
-      applyEdit: async ({ text }) => edits.push(text),
+      applyEdit,
       onDidChangeTextDocument,
       fs: {
         createDirectory: async () => {},
+        readFile: async ({ fsPath }) => {
+          const [, id, ...parts] = fsPath.split(path.sep)
+          const text = extensions[id]?.files[parts.join('/')]
+          if (text === undefined) throw new Error(`No file ${fsPath}`)
+          return Buffer.from(text)
+        },
         writeFile: async (uri) => {
           writes.push(uri.fsPath)
         },
@@ -336,6 +395,9 @@ function startExtension({
     infos,
     /** Calls a command of the extension. */
     run: (name, ...args) => commands[name](...args),
+    contexts,
+    warnings,
+    onDidChangeExtensions,
     extensionPath: extensionUri.fsPath,
     /** Paths written through `vscode.workspace.fs`. Nothing reaches the real disk. */
     writes,
@@ -343,9 +405,13 @@ function startExtension({
     onDidChangeTextEditorVisibleRanges,
     onDidChangeTextDocument,
     onDidChangeActiveColorTheme,
+    commands,
     onDidCloseTextDocument,
     onDidChangeConfiguration,
     edits,
+    applied,
+    /** How many of the next edits VS Code refuses */
+    refusedEdits: 0,
     /** Opens `uri` as VS Code does for a side of a diff. */
     openSide: async (uri, text) => {
       const panel = createPanel({})
