@@ -28,6 +28,7 @@
 - Scrolls together with the text and diff views of the same file, and with the markdown previews, see [below](#7-scroll-with-a-markdown-preview)
 - Diff view: shows the changes in the rendered text, side by side, see [below](#6-diff-view)
 - Line numbers in all modes
+- The block where the caret is has a light background and a bar on its left, as the current line of the text editor
 - Bars on the left show what changed since the last commit, as in the text editor: green for added, blue for modified, a red triangle where something was deleted. A block with one changed line has a bar along its whole height. Click on a bar to open the diff view on this change. Marks of the same colors on the scrollbar show where the changes are in the whole file. Both follow the `scm.diffDecorations` setting of VS Code
 - Extensions of the markdown preview can show something next to the text, such as the review comments of [Sidemark](https://marketplace.visualstudio.com/items?itemName=wictor.mrsf-vscode), see [below](#8-extensions-of-the-markdown-preview)
 - Outline of the headings (menu `…` of the toolbar), on the left or on the right: the buttons in its title move it to the other side and close it
@@ -108,7 +109,7 @@ The arrows of the toolbar, or `alt+F5` and `shift+alt+F5`, go to the next and pr
 
 The buttons that change how the text is shown (mode, line numbers, wrapping of the table cells, content theme, code theme, preview beside the source) change both sides, and so does `Reset config`. The preview that replaces the editor, and so the colors, is not available in a diff.
 
-The outline is on the outer side: on the left of the older version, on the right of the newer one. It only opens in the version where you ask for it. The line between the two versions does not move by itself to make room for it: drag it to give both texts the same width, and double-click it to put it back in the middle.
+The outline is on the outer side: on the left of the older version, on the right of the newer one. It only opens in the version where you ask for it. The gray band between the two versions does not move by itself to make room for it: drag it to give both texts the same width, and double-click it to put it back in the middle.
 
 **The split view (SV mode) comes with no guarantee in a diff.** It can be used, but whole lines are colored, there are no hatched areas, and some of the features above are missing or may not work well. Prefer the instant rendering or WYSIWYG mode.
 
@@ -145,7 +146,7 @@ The scripts run in a page of their own, which has the place of the lines but not
 
 [Sidemark](https://marketplace.visualstudio.com/items?itemName=wictor.mrsf-vscode) keeps review comments in a file beside the markdown file. Once it is installed, there is nothing to set.
 
-- **Read:** put the mouse on an icon to read the comment, or click on it to find it in the sidebar of Sidemark. A click on a comment in the sidebar goes to its line.
+- **Read:** put the mouse on an icon to read the comment, or click on it to find it in the sidebar of Sidemark. A click on a comment in the sidebar goes to its line, and puts the caret there.
 - **Add:** click on the `+` next to a line. To comment on some words, select them, then right click > *Add Comment on Selection*, or press `ctrl+alt+m` then `ctrl+i` (`cmd+alt+m` then `cmd+i` on Mac).
 
 The commented words are outlined in the color of the icon:
@@ -153,8 +154,8 @@ The commented words are outlined in the color of the icon:
 | Color | What it means |
 | --- | --- |
 | Blue | Open comment, or several comments on the same line |
-| Green | Resolved comment |
-| Orange | The commented words are no longer in the file: only the icon is left |
+| Green | Resolved comment. If its words are no longer in the file, only the icon is left |
+| Orange | Open comment whose words are no longer in the file: only the icon is left |
 
 In a diff view, comments are shown and added next to the current version. The older version shows them too, if their words were there. This is where to find what a comment was about when its text was rewritten.
 
