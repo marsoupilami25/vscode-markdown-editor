@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { afterEach, describe, test } = require('node:test')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { file, gitFile, startExtension } = require('./helpers/extension-host')
-const { inBoth, inEditor, options } = require('./helpers/in-editor')
+const { inBoth: inBothInRealTime, inEditor: inRealTime, options, withClock: { inEditor } } = require('./helpers/in-editor')
 
 const note = '/project/note.md'
 
@@ -157,7 +157,8 @@ describe('extension', () => {
     assert.deepEqual(rooms(older), [true, true, false, true, false], 'the diff is closed')
   })
 
-  test('the editor works without the markdown extension of VS Code', async () => {
+  test('the editor works without the markdown extension of VS Code', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
     const host = start()
     delete host.commands['markdown.api.render']
     const panel = await host.open.openWith(note)
@@ -165,6 +166,7 @@ describe('extension', () => {
     assert.deepEqual(all(panel), [files])
     await settle()
     assert.equal(asked(host).length, 1)
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ['No preview data'])
   })
 })
 
@@ -205,7 +207,7 @@ const run = async (editor, source = script, html = '<div id="comments" data-comm
   await setData(editor, html)
 }
 /** Long enough for the lines to be searched after a change. */
-const settle = ({ page }) => page.waitForTimeout(400)
+const settle = (editor) => editor.pass(400)
 
 /** The icons that are on the screen, with the line where the text next to them is. */
 const icons = async (editor) => {
@@ -314,7 +316,7 @@ describe('webview', options, () => {
     await areInPlace(editor, `before\n\n${typed}`, 'ir')
   }))
 
-  test('it moves in the same image as the text', inEditor(text, async (editor) => {
+  test('it moves in the same image as the text', inRealTime(text, async (editor) => {
     // As Sidemark, which waits for the next image
     await run(editor, script.replace('new MutationObserver(render)', 'new MutationObserver(() => requestAnimationFrame(render))'))
     await editor.page.evaluate(() => {
@@ -431,7 +433,7 @@ describe('webview', options, () => {
     await post(editor, { command: 'preview-scripts', scripts: [bubbles], styles: bubbleStyles })
     await setData(editor, '<div id="comments"></div>')
     const shown = async () => {
-      await page.waitForTimeout(500)
+      await editor.pass(500)
       return page.evaluate(() => [...document.querySelectorAll('.mrsf-tooltip')].map((bubble) => bubble.matches('.mrsf-tooltip-visible')))
     }
     const links = async () => (await editor.commands()).filter((name) => name === 'open-link').length
@@ -648,7 +650,7 @@ describe('webview', options, () => {
       if (mode === 'sv') return
       await start(editor, dataFor([comment(text, 'four'), comment(text, 'last one')]))
       const shown = async () => {
-        await editor.page.waitForTimeout(60)
+        await editor.pass(60)
         return (await look(editor)).words
       }
       await editor.placeCaretAfter('one ')
@@ -666,7 +668,7 @@ describe('webview', options, () => {
       assert.deepEqual(await shown(), ['foxur', 'last one'])
     }))
 
-    test('they do not blink, whatever the pause between two keys', inBoth(text, async (editor) => {
+    test('they do not blink, whatever the pause between two keys', inBothInRealTime(text, async (editor) => {
       await start(editor, dataFor([comment(text, 'four')]))
       await editor.placeCaretAfter('fo')
       await editor.page.evaluate(() => {

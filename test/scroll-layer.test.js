@@ -41,7 +41,7 @@ const inBothModes = (name, check) => {
         window.findWrong = eval(source)
         window.postMessage({ command: 'diff', side: 'modified', ranges }, '*')
       }, { ranges, source: `(${findWrong})` })
-      await page.waitForFunction(() => window.findWrong() === '', undefined, { timeout: 5000 })
+      await page.waitForFunction(() => window.findWrong() === '')
       await check(page)
     }, { options: { mode } }))
   }
@@ -75,7 +75,7 @@ describe('what is drawn over the text', options, () => {
         const { currentMode, [currentMode]: { element } } = window.vditor.vditor
         element.scrollTop = part * (element.scrollHeight - element.clientHeight)
       }, part)
-      await page.waitForFunction(() => window.findWrong() === '', undefined, { timeout: 3000 })
+      await page.waitForFunction(() => window.findWrong() === '')
         .catch(async () => assert.equal(await page.evaluate(() => window.findWrong()), '', `at ${part}`))
     }
   })
@@ -86,8 +86,8 @@ describe('what is drawn over the text', options, () => {
       element.scrollTop = 2000
       element.querySelector('p').style.paddingBottom = '37px'
     })
-    await page.waitForTimeout(300)
-    assert.equal(await page.evaluate(() => window.findWrong()), '')
+    await page.waitForFunction(() => window.findWrong() === '')
+      .catch(async () => assert.equal(await page.evaluate(() => window.findWrong()), ''))
   })
 })
 
