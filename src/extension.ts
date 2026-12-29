@@ -464,17 +464,20 @@ class EditorPanel {
     uri: vscode.Uri,
     setting = EditorPanel.config.get<string>('imageSaveFolder') || 'assets'
   ) {
-    const imageSaveFolder = setting
-      .replace(
-        '${projectRoot}',
-        vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || ''
-      )
-      .replace('${file}', uri.fsPath)
-      .replace(
-        '${fileBasenameNoExtension}',
-        NodePath.basename(uri.fsPath, NodePath.extname(uri.fsPath))
-      )
-      .replace('${dir}', NodePath.dirname(uri.fsPath))
+    const fileName = NodePath.basename(uri.fsPath)
+    const nameNoExtension = NodePath.basename(fileName, NodePath.extname(fileName))
+    const values: Record<string, string> = {
+      projectRoot: vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || '',
+      file: uri.fsPath,
+      // `...md` without its extension is `..`, which would lead to the parent folder
+      fileBasenameNoExtension: /^[. ]+$/.test(nameNoExtension) ? fileName : nameNoExtension,
+      dir: NodePath.dirname(uri.fsPath),
+    }
+    // One pass, with a function: a name such as `$'` or `${dir}` must stay as it is
+    const imageSaveFolder = setting.replace(
+      /\$\{(projectRoot|file|fileBasenameNoExtension|dir)\}/g,
+      (_, name) => values[name]
+    )
     const assetsFolder = NodePath.resolve(
       NodePath.dirname(uri.fsPath),
       imageSaveFolder
