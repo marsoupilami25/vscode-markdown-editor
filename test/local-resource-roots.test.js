@@ -43,13 +43,13 @@ const outsideWorkspace = (imageSaveFolder) =>
     blocked: ['/other/a.png', '/home/user/a.png'],
   })
 
-// The folder has the name of the file, without its extension
+// The folder has the name of the file, without its extension unless only dots and spaces are left
 const namedAfterFile = (fileName, folderName) =>
   check({
     document: `/project/docs/${fileName}`,
     config: { imageSaveFolder: '/home/user/Pictures/${fileBasenameNoExtension}' },
     allowed: [`/home/user/Pictures/${folderName}/a.png`],
-    blocked: ['/home/user/a.png', '/home/user/Pictures/other/a.png'],
+    blocked: ['/home/user/a.png', '/home/user/Pictures/a.png', '/home/user/Pictures/other/a.png'],
   })
 
 // The names are written out in full: VS Code's Testing view reads them from the source.
@@ -108,6 +108,27 @@ test('additional folders, ignoring relative paths', check({
 }))
 
 test('an image save folder named after the file', namedAfterFile('note.md', 'note'))
-// Without their extension, these files are named `.` and `..`
+// Names that `.`, `..`, the `$` patterns of String.replace or a variable could change
 test('an image save folder named after the file ..md', namedAfterFile('..md', '..md'))
 test('an image save folder named after the file ...md', namedAfterFile('...md', '...md'))
+test('an image save folder named after the file .. .md', namedAfterFile('.. .md', '.. .md'))
+test('an image save folder named after the file $\'.md', namedAfterFile("$'.md", "$'"))
+test('an image save folder named after the file ..$\'.md', namedAfterFile("..$'.md", "..$'"))
+test('an image save folder named after the file $&.md', namedAfterFile('$&.md', '$&'))
+test('an image save folder named after the file a$$b.md', namedAfterFile('a$$b.md', 'a$$b'))
+test('an image save folder named after the file ${dir}.md', namedAfterFile('${dir}.md', '${dir}'))
+
+test('an image save folder next to a folder with a special name', check({
+  document: '/project/$$/note.md',
+  config: { imageSaveFolder: '${dir}-images' },
+  allowed: ['/project/$$/a.png', '/project/$$-images/a.png'],
+  blocked: ['/project/$-images/a.png'],
+}))
+
+test('an image save folder in a workspace with a special name', check({
+  document: '/work/$$/note.md',
+  workspaceFolders: ['/work/$$'],
+  config: { imageSaveFolder: '${projectRoot}-images' },
+  allowed: ['/work/$$-images/a.png'],
+  blocked: ['/work/$-images/a.png'],
+}))
