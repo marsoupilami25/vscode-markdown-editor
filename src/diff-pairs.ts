@@ -5,6 +5,7 @@
  */
 
 import * as vscode from 'vscode'
+import { basename } from 'path'
 import { alignSides, Layout } from './diff-align'
 import { emptyLinesOf } from './empty-changes'
 import { Change, diffLines, linesOf, rangesOf, Side, translateLine } from './line-diff'
@@ -213,6 +214,12 @@ export class DiffEditor {
     return !!this._other
   }
 
+  /** The text of the older version that is shown beside the file, if it is one that shows comments. */
+  get olderText(): string | undefined {
+    const older = this._side === 'modified' ? this._other?._document : undefined
+    return older?.uri.scheme === 'git' ? older.getText() : undefined
+  }
+
   /** Whether both sides have the same height everywhere. */
   get isAligned(): boolean {
     return !!this._layout && !!this._other?._layout
@@ -319,6 +326,27 @@ export class DiffEditor {
     if (!shown) return
     wanted = undefined
     shown._show(line)
+  }
+
+  /**
+   * Goes to the diff where the file is open, for a link clicked in `from`. If the file is also open
+   * alone, the link stays in what the user looks at: a diff, or a file. Returns undefined without a diff.
+   */
+  static async showDiffOf(uri: vscode.Uri, from?: vscode.WebviewPanel): Promise<vscode.WebviewPanel | undefined> {
+    const open = editors.filter((editor) => editor.uri.toString() === uri.toString())
+    const source = editors.find((editor) => editor._panel === from)
+    if (!source?._other && open.some((editor) => !editor._other)) return
+    const diffs = open.filter((editor) => editor._other && editor._side === 'modified')
+    const diff = diffs.find((editor) => editor === source || editor === source?._other) ||
+      diffs.find((editor) => editor._panel.visible) || diffs[diffs.length - 1]
+    if (!diff) return
+    // VS Code goes back to the tab that has these two versions, in the same group
+    if (diff !== source && diff !== source?._other) {
+      await vscode.commands.executeCommand('vscode.diff', diff._other!.uri, uri, basename(uri.fsPath), {
+        viewColumn: diff._panel.viewColumn,
+      })
+    }
+    return diff._panel
   }
 
   private _isDiffOf({ original, modified }: { original: string; modified: string }) {

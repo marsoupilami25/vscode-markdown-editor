@@ -286,6 +286,7 @@ function startExtension({
       }
     },
     TextEditorRevealType: { InCenter: 1, AtTop: 3 },
+    FileType: { File: 1, Directory: 2 },
     ViewColumn: { One: 1 },
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     commands: {
@@ -361,6 +362,12 @@ function startExtension({
           const text = extensions[id]?.files[parts.join('/')]
           if (text === undefined) throw new Error(`No file ${fsPath}`)
           return Buffer.from(text)
+        },
+        /** Set `host.onStat` for the files that exist */
+        stat: async (uri) => {
+          const type = host.onStat?.(uri)
+          if (!type) throw new Error(`No file ${uri.fsPath}`)
+          return { type }
         },
         writeFile: async (uri) => {
           writes.push(uri.fsPath)

@@ -8,6 +8,7 @@ import {
   fixPanelHover,
   handleToolbarClick,
   saveVditorOptions,
+  scrollToHeadingAnchor,
 } from './utils'
 
 import { merge } from 'lodash'
@@ -39,6 +40,9 @@ import {
 import { editInlineHtml } from './inline-html'
 import { handleColorKeys } from './color-keys'
 import { initSearch } from './search'
+import { enterText, initLinkHistory } from './link-history'
+import { nameOfAdded, targetOf } from './added-files'
+import { fixLinkTargets, readTargets } from './link-targets'
 import { initLineNumbers } from './line-numbers'
 import { runPreviewScripts, setPreviewData } from './preview-page'
 import { initStickyHeadings } from './sticky-headings'
@@ -456,6 +460,8 @@ function initVditor(msg) {
       // The older version of a diff
       document.body.classList.toggle('vmd-read-only', !!msg.readOnly)
       for (const { element } of [vditor.vditor.ir, vditor.vditor.wysiwyg]) watchBlocks(element)
+      // First: the other corrections get valid links
+      fixLinkTargets(vditor.vditor.lute)
       fixMarkdown()
       prepareChanges()
       fixUndo()
@@ -489,10 +495,7 @@ function initVditor(msg) {
             const d = new Date()
             return {
               base64: await fileToBase64(f),
-              name: `${format(new Date(), 'yyyyMMdd_HHmmss')}_${f.name}`.replace(
-                /[^\w-_.]+/,
-                '_'
-              ),
+              name: nameOfAdded(`${format(new Date(), 'yyyyMMdd_HHmmss')}_${f.name}`),
             }
           })
         )
@@ -505,11 +508,29 @@ function initVditor(msg) {
   })
 }
 
+/** The user comes from a link with the name of this file. It may lead to a heading, once the text is shown. */
+function arrive(heading: string | undefined, isSameFile: boolean) {
+  if (!isSameFile) enterText()
+  if (!heading) return
+  const show = () => scrollToHeadingAnchor(heading, !isSameFile)
+  if (document.body.hasAttribute('data-vmd-ready')) {
+    show()
+    return
+  }
+  const observer = new MutationObserver(() => {
+    if (!document.body.hasAttribute('data-vmd-ready')) return
+    observer.disconnect()
+    show()
+  })
+  observer.observe(document.body, { attributeFilter: ['data-vmd-ready'] })
+}
+
 window.addEventListener('message', (e) => {
   const msg = e.data
   // console.log('msg from vscode', msg)
   switch (msg.command) {
     case 'update': {
+      readTargets(msg.content || '')
       if (msg.type === 'init') {
         try {
           initVditor(msg)
@@ -538,7 +559,7 @@ window.addEventListener('message', (e) => {
       break
     }
     case 'preview-data': {
-      setPreviewData(msg.html, msg.text, msg.current)
+      setPreviewData(msg.html, msg.text, msg)
       break
     }
     // The user clicked on a bar in the editor of the file
@@ -611,6 +632,10 @@ window.addEventListener('message', (e) => {
       })
       break
     }
+    case 'arrive': {
+      arrive(msg.heading, msg.isSameFile)
+      break
+    }
     case 'focus': {
       vditor.focus()
       break
@@ -625,10 +650,10 @@ window.addEventListener('message', (e) => {
           const i = new Image()
           i.src = f
           i.onload = () => {
-            vditor.insertValue(`\n\n![](${f})\n\n`)
+            vditor.insertValue(`\n\n![](${targetOf(f)})\n\n`)
           }
           i.onerror = () => {
-            vditor.insertValue(`\n\n[${f.split('/').slice(-1)[0]}](${f})\n\n`)
+            vditor.insertValue(`\n\n[${f.split('/').slice(-1)[0]}](${targetOf(f)})\n\n`)
           }
         }
       })
@@ -640,6 +665,7 @@ window.addEventListener('message', (e) => {
 })
 
 fixLinkClick()
+initLinkHistory()
 fixCut()
 handleUndoKeys()
 /** The comments are those of the file, not of its older versions */
