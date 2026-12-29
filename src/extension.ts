@@ -444,7 +444,7 @@ class EditorPanel {
             break
           }
           case 'open-link': {
-            await openMarkdownLink(this._uri, message.href, showError)
+            await openMarkdownLink(this._uri, message.href, showError, (uri) => DiffEditor.showDiffOf(uri))
             break
           }
           case 'navigate':
@@ -796,7 +796,7 @@ class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           break
         }
         case 'open-link': {
-          await openMarkdownLink(uri, message.href, showError)
+          await openMarkdownLink(uri, message.href, showError, (target) => DiffEditor.showDiffOf(target, webviewPanel))
           break
         }
         case 'navigate':

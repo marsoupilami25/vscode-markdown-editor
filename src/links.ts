@@ -5,7 +5,7 @@ import * as NodePath from 'path'
 const openTime = 10000
 
 /** Where the last link leads, until the editor of its file is told */
-let wanted: { file: string; heading?: string; isSameFile: boolean; until: number } | undefined
+let wanted: { file: string; panel?: vscode.WebviewPanel; heading?: string; isSameFile: boolean; until: number } | undefined
 const editors = new Set<HeadingFollower>()
 
 /** Tells the editor of a file that the user comes from a link, and to which heading. */
@@ -29,7 +29,9 @@ export class HeadingFollower {
   }
 
   show() {
-    if (!wanted || !this._isStarted || !this._panel.active || wanted.file !== this._uri.toString()) return
+    if (!wanted || !this._isStarted || wanted.file !== this._uri.toString()) return
+    // In a diff, VS Code may tell that neither of the two sides is active
+    if (wanted.panel ? wanted.panel !== this._panel : !this._panel.active) return
     const { heading, isSameFile, until } = wanted
     wanted = undefined
     if (Date.now() <= until) this._panel.webview.postMessage({ command: 'arrive', heading, isSameFile })
@@ -63,9 +65,15 @@ function targetOfUri(href: string): { path: string; heading?: string }[] {
 }
 
 /**
- * Opens external URIs directly and resolves local links from the Markdown file.
+ * Opens external URIs directly and resolves local links from the Markdown file. `showDiff` goes to
+ * the diff where a file is open already, and returns its editor.
  */
-export async function openMarkdownLink(markdownFileUri: vscode.Uri, href: string, showError: (message: string) => void) {
+export async function openMarkdownLink(
+  markdownFileUri: vscode.Uri,
+  href: string,
+  showError: (message: string) => void,
+  showDiff?: (uri: vscode.Uri) => Promise<vscode.WebviewPanel | undefined>
+) {
   if (href.startsWith('mdc:')) {
     href = href.slice(4)
     href = href.replace(/^(https?):\/([^\/])/, '$1://$2')
@@ -98,8 +106,9 @@ export async function openMarkdownLink(markdownFileUri: vscode.Uri, href: string
       return
     }
     const isSameFile = uri.fsPath === markdownFileUri.fsPath
-    wanted = { file: uri.toString(), heading, isSameFile, until: Date.now() + openTime }
-    await vscode.commands.executeCommand('vscode.open', uri)
+    const panel = await showDiff?.(uri)
+    wanted = { file: uri.toString(), panel, heading, isSameFile, until: Date.now() + openTime }
+    if (!panel) await vscode.commands.executeCommand('vscode.open', uri)
     // It may have been open already
     editors.forEach((editor) => editor.show())
     return
